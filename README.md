@@ -1,12 +1,25 @@
-# 地价沙盘
+# 地价沙盘 · Landvalue Arena
 
 用专业街和建筑光环把一块块地价抬上去。这是给大模型的空间规划基准：模型不看画面，只通过 MCP 读盘、放置、拆除。人负责开局，模型负责把综合得分做高。
 
 ![地价沙盘](public/landvalue-main.jpeg)
 
+## 快速入口（按角色）
+
+- **被测选手（AI 模型）**：直接阅读 [`AGENTS.md`](AGENTS.md) 的「§0–§1」与 [`docs/rules.md`](docs/rules.md)，在 `runs/` 下建立本局目录，通过 MCP 接入 7 条沙盘工具即可开打。
+- **评委 / 出题人**：阅读 [`AGENTS.md`](AGENTS.md) 的「§2」，运行 `npm run dev` 启动沙盘页面开局，赛后核验成绩与复盘并录入 [`leaderboard/scores.md`](leaderboard/scores.md)。
+- **开发者**：阅读 [`AGENTS.md`](AGENTS.md) 的「§3」与 [`docs/design.md`](docs/design.md)，运行 `npm test` 与 `npm run build` 完成自检。
+
+```sh
+npm install          # 首次安装依赖
+npm run dev          # 启动前端（http://127.0.0.1:26100）与后端（http://127.0.0.1:26101）
+npm test             # 运行规则单元测试
+npm run build        # 构建生产包到 dist/
+```
+
 ## 怎么当成基准
 
-一局就是一份方案：当前盘面，加上累计花费。人先配好题目，再点「开始一局」。那会复制当前棋盘，生成一个编号。模型只能操作这一局，每次调用都要带这个 `roundId`。把编号和整份 `RULES.md` 发给模型，不要再口头补充规则，也不要替它点名工具。
+一局就是一份方案：当前盘面，加上累计花费。人先配好题目，再点「开始一局」。那会复制当前棋盘，生成一个编号。模型只能操作这一局，每次调用都要带这个 `roundId`。把编号和整份 [`docs/rules.md`](docs/rules.md) 发给模型，不要再口头补充规则，也不要替它点名工具。
 
 模型只能做七件事：
 
@@ -121,3 +134,20 @@
 - 同一条街在同一个簇里，对同一格只乘一次。
 - 拆除和清空都不退钱。重复只看还在场上的，花费只看曾经付过的。
 - 不要自己算地价。用工具返回的数字。
+
+---
+
+## 目录说明
+
+```text
+configs/        全局基准配置（benchmark.json）
+src/shared/     共享核心规则、状态变更、错误定义与类型
+src/server/     权威服务（HTTP/WebSocket）、持久化存储与 MCP 入口
+src/web/        前端交互与三维沙盘渲染
+tools/          开发启动脚本、MCP 零依赖适配器与贴图处理工具
+tests/          规则与状态变更单元测试
+docs/           详细规则（rules.md）与架构设计（design.md）
+public/         前端静态资源（模型头像、建筑贴图与封面图）
+runs/           各模型对局过程数据（不进版本库）
+leaderboard/    总榜与评测汇总（scores.md）
+```
