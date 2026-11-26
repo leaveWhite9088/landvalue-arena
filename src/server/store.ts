@@ -5,7 +5,7 @@ import { defaultState, normalizeState } from "../shared/rules.ts";
 import type { KanbanEvent, RoundRecord, SaveMeta, SaveRecord, State } from "../shared/types.ts";
 import { modelOf } from "../shared/types.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "data");
 
 async function ensure() {
   await mkdir(root, { recursive: true });

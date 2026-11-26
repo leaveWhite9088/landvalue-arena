@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply, applyBlueprintEvent } from "./apply.ts";
+import { apply, applyBlueprintEvent } from "../src/shared/apply.ts";
 import {
   auraCells, buildView, compareSchemes, computePrices, computeStats,
   defaultState, discloseEvents, findFormations, footprint, formatSnapshot, instanceCells, normalizeState, objectivesOf,
-} from "./rules.ts";
-import { cellKey, round1, type State } from "./types.ts";
+} from "../src/shared/rules.ts";
+import { cellKey, round1, type State } from "../src/shared/types.ts";
 
 function bare(): State {
   return {
     version: 3,
-    boards: [{ rows: 4, cols: 4, holes: [] }],
+    boards: [{ rows: 4, cols: 4, holes: [], bases: [] }],
     buildings: [
       { id: "A", name: "甲", color: "#111", w: 1, h: 1, cost: 10 },
       { id: "B", name: "乙", color: "#222", w: 1, h: 1, cost: 5 },
@@ -54,7 +54,7 @@ test("一座 2×2 在需要两座甲的街里只算一座", () => {
 
 test("同一条街对同一格只生效一次，自身占地也吃固有光环", () => {
   let s = bare();
-  s.boards = [{ rows: 4, cols: 5, holes: [] }];
+  s.boards = [{ rows: 4, cols: 5, holes: [], bases: [] }];
   s.streets = [{ id: "st", name: "试街", types: ["C", "A", "B"], pct: 20 }];
   s = put(s, "C", 2, 2, "c1");
   const aura = auraCells(s, s.instances[0]);
@@ -156,7 +156,7 @@ test("同一终盘，多拆过的方案在花费上更差；总地价高的仍�
 
 test("禁用格不吃光环，也不许被占用", () => {
   let s = bare();
-  s.boards = [{ rows: 4, cols: 4, holes: [{ r: 1, c: 2 }] }];
+  s.boards = [{ rows: 4, cols: 4, holes: [{ r: 1, c: 2 }], bases: [] }];
   s.streets = [{ id: "st", name: "试街", types: ["A", "B", "C"], pct: 20 }];
   s = put(s, "A", 1, 1, "a");
   s = put(s, "B", 2, 1, "b");
@@ -170,7 +170,7 @@ test("禁用格不吃光环，也不许被占用", () => {
 
 test("固有光环按占地分档：1×1 → 10%，1×2 → 20%，2×2 → 30%", () => {
   let s = bare();
-  s.boards = [{ rows: 6, cols: 6, holes: [] }];
+  s.boards = [{ rows: 6, cols: 6, holes: [], bases: [] }];
   s.streets = [];
   s = put(s, "C", 3, 3, "c1"); // 2×1 @ (3,3)-(3,4)
   let { prices } = computePrices(s);
@@ -257,8 +257,8 @@ test("占地由锚点向右向下展开", () => {
 test("光环和成街不跨棋盘，统计是合计", () => {
   let s = bare();
   s.boards = [
-    { rows: 3, cols: 3, holes: [] },
-    { rows: 3, cols: 3, holes: [] },
+    { rows: 3, cols: 3, holes: [], bases: [] },
+    { rows: 3, cols: 3, holes: [], bases: [] },
   ];
   s.streets = [{ id: "st", name: "试街", types: ["A", "B", "C"], pct: 20 }];
   s = put(s, "A", 2, 2, "a", 1);
@@ -283,7 +283,7 @@ test("光环和成街不跨棋盘，统计是合计", () => {
 test("重置棋盘恢复四块默认尺寸，并清空建筑和花费，配置保留", () => {
   let s = put(bare(), "A", 1, 1, "a");
   s.streets = [{ id: "keep", name: "留着", types: ["A", "B", "C"], pct: 12 }];
-  s.boards = [{ rows: 6, cols: 6, holes: [{ r: 1, c: 1 }] }];
+  s.boards = [{ rows: 6, cols: 6, holes: [{ r: 1, c: 1 }], bases: [] }];
   const reset = apply(s, { type: "resetBoard" });
   assert.equal(reset.ok, true);
   if (!reset.ok) return;
@@ -300,7 +300,7 @@ test("旧的单棋盘存档能迁成一块棋盘", () => {
     version: 2,
     rows: 4,
     cols: 4,
-    holes: [],
+    holes: [], bases: [],
     buildings: bare().buildings,
     streets: bare().streets,
     instances: [{ id: "a", typeId: "A", anchorR: 1, anchorC: 1, paid: 10 }],
@@ -439,4 +439,41 @@ test("stats 带对局时钟秒数，并计入得分", () => {
   assert.equal(stats.elapsedSec, 75);
   const now = computeStats(s, computePrices(s).prices, 0);
   assert.equal(stats.score, now.score - 75);
+});
+
+test("街加成变动：改写 pct，已生效的街按新加成重新计价；街被删则落空", () => {
+  let s = bare();
+  s = put(s, "A", 1, 1, "a1");
+  s = put(s, "A", 1, 2, "a2");
+  s = put(s, "B", 1, 3, "b1"); // 成街 st（A+A+B，20%）
+  assert.equal(round1(price(s, 1, 1, 1)), round1(100 * 1.1 * 1.1 * 1.2));
+  const ch = applyBlueprintEvent(s, { type: "street_pct", street: "st", pct: 45 });
+  assert.equal(ch.changed, true);
+  assert.deepEqual(ch.street, { name: "试街", from: 20, to: 45 });
+  assert.equal(round1(price(ch.state, 1, 1, 1)), round1(100 * 1.1 * 1.1 * 1.45));
+  assert.equal(applyBlueprintEvent(s, { type: "street_pct", street: "st", pct: 20 }).changed, false);
+  const gone = applyBlueprintEvent({ ...s, streets: [] }, { type: "street_pct", street: "st", pct: 45 });
+  assert.equal(gone.changed, false);
+});
+
+test("地价变动：覆盖基础地价并参与叠乘，落盘往返保留", () => {
+  const s = bare();
+  const ch = applyBlueprintEvent(s, { type: "cell_base", board: 1, r: 2, c: 2, base: 250 });
+  assert.equal(ch.changed, true);
+  assert.deepEqual(ch.base, { from: 100, to: 250 });
+  assert.equal(price(ch.state, 1, 2, 2), 250);
+  // 热点格照样吃光环
+  const placed = apply(ch.state, { type: "place", typeId: "A", board: 1, anchorR: 1, anchorC: 1, source: "user" });
+  assert.equal(placed.ok, true);
+  if (!placed.ok) return;
+  assert.equal(round1(price(placed.state, 1, 2, 2)), 275);
+  // 序列化往返后覆盖仍在
+  const round = normalizeState(JSON.parse(JSON.stringify(placed.state)));
+  assert.equal(round?.boards[0].bases[0].base, 250);
+  assert.equal(round && price(round, 1, 2, 2), 275);
+  // 越界、非法值、相同值都落空或拒绝
+  assert.equal(applyBlueprintEvent(s, { type: "cell_base", board: 1, r: 9, c: 1, base: 200 }).changed, false);
+  assert.equal(apply(s, { type: "addEvent", atSec: 60, op: { type: "cell_base", board: 1, r: 2, c: 2, base: 0 } }).ok, false);
+  assert.equal(apply(s, { type: "addEvent", atSec: 60, op: { type: "street_pct", street: "nope", pct: 30 } }).ok, false);
+  assert.equal(apply(s, { type: "addEvent", atSec: 60, op: { type: "street_pct", street: "st", pct: 30 } }).ok, true);
 });

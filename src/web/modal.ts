@@ -1,5 +1,5 @@
 import { clear, el } from "./dom.ts";
-import { fmtNum, MAX_BOARDS, MAX_EDGE, MIN_EDGE, OBJECTIVE_META, shapeLabel, type Objective, type SaveMeta, type ScheduleEntry, type UserCommand, type ViewModel } from "../shared/types.ts";
+import { describeEventOp, EVENT_OP_LABEL, fmtNum, MAX_BOARDS, MAX_EDGE, MIN_EDGE, OBJECTIVE_META, shapeLabel, type BlueprintEventOp, type Objective, type SaveMeta, type ScheduleEntry, type UserCommand, type ViewModel } from "../shared/types.ts";
 
 export class Modal {
   private tab = "board";
@@ -164,29 +164,38 @@ export class Modal {
     });
   }
 
+  private evKind: BlueprintEventOp["type"] = "disable_cell";
+
   private paintEvent(panel: HTMLElement, view: ViewModel) {
-    panel.append(el("p", "hint", "按对局时钟到点触发，位置对模型保密到触发为止。失去地块会连建筑一起销毁；得到地块可以点在界外，棋盘会扩过去（单边最长 6）。"));
+    panel.append(el("p", "hint", "按对局时钟到点触发。对象对模型保密，它得自己从地图和词典的变化里找。"));
+    // 时间轴：按触发时刻排序，脊线 + 节点圆点 + 时间徽章
     const sorted = [...view.events].sort((a, b) => a.atSec - b.atSec);
-    if (!sorted.length) panel.append(el("p", "hint", "还没有编排事件。"));
-    for (const ev of sorted) {
-      const item = el("div", "save-item");
-      const grow = el("div", "grow");
-      grow.append(el("div", undefined, clockOfSec(ev.atSec) + "  " + (ev.kind === "disable_cell" ? "失去地块" : "得到地块")));
-      const full = this.unlocked?.find(u => u.id === ev.id);
-      grow.append(el("small", undefined, full
-        ? "棋盘 " + full.op.board + "  第 " + full.op.r + " 行第 " + full.op.c + " 列"
-        : "坐标保密，输密码可见"));
-      const del = el("button", "text-btn danger", "删除");
-      del.type = "button";
-      del.addEventListener("click", () => this.send({ type: "deleteEvent", id: ev.id }));
-      item.append(grow, del);
-      panel.append(item);
+    if (sorted.length) {
+      const tl = el("div", "ev-list");
+      for (const ev of sorted) {
+        const item = el("div", "ev-item");
+        item.append(el("span", "ev-time", clockOfSec(ev.atSec)));
+        const body = el("div", "ev-item-body");
+        body.append(el("b", undefined, EVENT_OP_LABEL[ev.kind]));
+        const full = this.unlocked?.find(u => u.id === ev.id);
+        body.append(el("small", undefined, full
+          ? describeEventOp(full.op, id => view.streets.find(s => s.id === id)?.name ?? id)
+          : "对象保密，输密码可见"));
+        const del = el("button", "text-btn danger", "删除");
+        del.type = "button";
+        del.addEventListener("click", () => this.send({ type: "deleteEvent", id: ev.id }));
+        item.append(body, del);
+        tl.append(item);
+      }
+      panel.append(tl);
+    } else {
+      panel.append(el("p", "hint", "还没有编排事件。从下面选一个种类开始。"));
     }
     if (sorted.length && !this.unlocked) {
       const pass = el("input") as HTMLInputElement;
       pass.type = "password";
       pass.placeholder = "密码";
-      const unlockBtn = el("button", "ghost", "解锁坐标");
+      const unlockBtn = el("button", "ghost", "解锁对象");
       unlockBtn.type = "button";
       const submit = () => {
         void this.onUnlock(pass.value).then(list => {
@@ -201,34 +210,63 @@ export class Modal {
       unlockRow.append(pass, unlockBtn);
       panel.append(unlockRow);
     }
-    const min = numInput("10");
-    min.placeholder = "分";
-    const sec = numInput("0");
-    sec.placeholder = "秒";
+
+    // 组合器：选种类 → 定时刻 → 填对象 → 加入时间轴
+    const compose = el("div", "ev-compose");
     const kind = el("select") as HTMLSelectElement;
-    kind.append(new Option("失去地块", "disable_cell"));
-    kind.append(new Option("得到地块", "enable_cell"));
-    const board = el("select") as HTMLSelectElement;
-    for (const b of view.boards) board.append(new Option("棋盘 " + b.board + "（" + b.rows + "×" + b.cols + "）", String(b.board)));
-    const row = numInput("1");
-    row.placeholder = "行";
-    const col = numInput("1");
-    col.placeholder = "列";
-    const add = el("button", "btn", "添加事件");
+    for (const [value, label] of Object.entries(EVENT_OP_LABEL) as [BlueprintEventOp["type"], string][]) {
+      kind.append(new Option(label, value));
+    }
+    kind.value = this.evKind;
+    kind.addEventListener("change", () => {
+      this.evKind = kind.value as BlueprintEventOp["type"];
+      this.paint(false);
+    });
+    const kindRow = el("div", "ev-row");
+    kindRow.append(el("span", "ev-label", "种类"), kind);
+    compose.append(kindRow);
+
+    const min = numInput("10");
+    const sec = numInput("0");
+    const timeRow = el("div", "ev-row");
+    timeRow.append(el("span", "ev-label", "触发于"), min, el("span", undefined, "分"), sec, el("span", undefined, "秒"));
+    compose.append(timeRow);
+
+    const targetWrap = el("div");
+    const k = this.evKind;
+    const targetRow = el("div", "ev-row");
+    let makeOp: () => BlueprintEventOp;
+    if (k === "street_pct") {
+      const street = el("select") as HTMLSelectElement;
+      for (const s of view.streets) street.append(new Option(s.name + " +" + s.pct + "%", s.id));
+      const pct = numInput("30");
+      targetRow.append(el("span", "ev-label", "把"), street, el("span", "ev-label", "加成改为"), pct, el("span", undefined, "%"));
+      makeOp = () => ({ type: "street_pct", street: street.value, pct: Number(pct.value) });
+    } else {
+      const board = el("select") as HTMLSelectElement;
+      for (const b of view.boards) board.append(new Option("棋盘 " + b.board + "（" + b.rows + "×" + b.cols + "）", String(b.board)));
+      const rowIn = numInput("1");
+      const colIn = numInput("1");
+      targetRow.append(el("span", "ev-label", k === "cell_base" ? "把" : "作用于"), board, el("span", "ev-label", "第"), rowIn, el("span", "ev-label", "行"), colIn, el("span", "ev-label", "列"));
+      if (k === "cell_base") {
+        const base = numInput("200");
+        targetRow.append(el("span", "ev-label", "基础地价改为"), base);
+        makeOp = () => ({ type: "cell_base", board: Number(board.value), r: Number(rowIn.value), c: Number(colIn.value), base: Number(base.value) });
+      } else {
+        makeOp = () => ({ type: k, board: Number(board.value), r: Number(rowIn.value), c: Number(colIn.value) });
+      }
+    }
+    targetWrap.append(targetRow);
+    compose.append(targetWrap);
+
+    const add = el("button", "btn ev-submit", "加入时间轴");
     add.type = "button";
     add.addEventListener("click", () => {
       const atSec = (Number(min.value) || 0) * 60 + (Number(sec.value) || 0);
-      this.send({
-        type: "addEvent",
-        atSec,
-        op: { type: kind.value as "disable_cell" | "enable_cell", board: Number(board.value), r: Number(row.value), c: Number(col.value) },
-      });
+      this.send({ type: "addEvent", atSec, op: makeOp() });
     });
-    const timeRow = el("div", "row");
-    timeRow.append(field("分", min), field("秒", sec), field("种类", kind));
-    const posRow = el("div", "row");
-    posRow.append(field("棋盘", board), field("行", row), field("列", col), add);
-    panel.append(timeRow, posRow);
+    compose.append(add);
+    panel.append(compose);
   }
 
   private paintSaves(panel: HTMLElement) {

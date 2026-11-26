@@ -9,7 +9,7 @@ function run(args: string[]) {
   return spawn(node, args, { cwd: root, stdio: "inherit" });
 }
 
-const server = run(["node_modules/tsx/dist/cli.mjs", "server/index.ts"]);
+const server = run(["node_modules/tsx/dist/cli.mjs", "src/server/index.ts"]);
 const vite = run(["node_modules/vite/bin/vite.js"]);
 
 function stop() {

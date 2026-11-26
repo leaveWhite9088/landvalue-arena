@@ -114,6 +114,8 @@ export class Scene {
     if (this.images.has(src)) return;
     const img = new Image();
     img.onload = () => this.draw();
+    // 断线期间请求失败的贴图移出缓存，等下次 show() 自动重试
+    img.onerror = () => this.images.delete(src);
     img.src = src;
     this.images.set(src, img);
   }

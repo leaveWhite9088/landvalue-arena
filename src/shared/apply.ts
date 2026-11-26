@@ -1,8 +1,8 @@
 import type { AppError, BlueprintEventOp, Board, Building, Instance, State, UserCommand } from "./types.ts";
-import { isShape, MAX_BOARDS, MAX_EDGE, MAX_EVENT_SEC } from "./types.ts";
+import { isShape, MAX_BASE, MAX_BOARDS, MAX_EDGE, MAX_EVENT_SEC } from "./types.ts";
 import { errorOf } from "./errors.ts";
 import {
-  boardOf, buildingOf, defaultState, emptyBoards, footprint, instanceCells, instanceShape, isEnabled, isPermutation,
+  baseOf, boardOf, buildingOf, defaultState, emptyBoards, footprint, instanceCells, instanceShape, isEnabled, isPermutation,
   nextColor, nid, normalizeState, occupantAt, validEdge,
 } from "./rules.ts";
 
@@ -143,7 +143,8 @@ function setSize(state: State, board: number, rows: number, cols: number): Apply
   if (!validEdge(rows) || !validEdge(cols)) return fail("bad_size");
   const holes = found.holes.filter(h => h.r <= rows && h.c <= cols);
   if (boardClipped(state, board, rows, cols, holes)) return fail("clipped", "缩小后会切到已经放好的建筑，先拆除再改。");
-  const boards = state.boards.map((item, index) => index + 1 === board ? { rows, cols, holes } : item);
+  const bases = found.bases.filter(b => b.r <= rows && b.c <= cols);
+  const boards = state.boards.map((item, index) => index + 1 === board ? { rows, cols, holes, bases } : item);
   return { ok: true, state: { ...state, boards } };
 }
 
@@ -163,7 +164,7 @@ function setHole(state: State, board: number, r: number, c: number, disabled: bo
 function addBoard(state: State, rows: number, cols: number): ApplyResult {
   if (state.boards.length >= MAX_BOARDS) return fail("too_many_boards");
   if (!validEdge(rows) || !validEdge(cols)) return fail("bad_size");
-  const board: Board = { rows, cols, holes: [] };
+  const board: Board = { rows, cols, holes: [], bases: [] };
   return { ok: true, state: { ...state, boards: [...state.boards, board] } };
 }
 
@@ -294,18 +295,28 @@ function streetTypesOk(state: State, types: string[]): boolean {
 function addEvent(state: State, command: { atSec: number; op: BlueprintEventOp }): ApplyResult {
   if (!Number.isInteger(command.atSec) || command.atSec < 1 || command.atSec > MAX_EVENT_SEC) return fail("bad_time");
   const op = command.op;
-  if (!op || (op.type !== "disable_cell" && op.type !== "enable_cell")) return fail("bad_event", "只支持失去一格或得到一格。");
+  if (!op) return fail("bad_event");
+  if (op.type === "street_pct") {
+    if (!state.streets.some(s => s.id === op.street)) return fail("not_found", "没有这条街。");
+    if (typeof op.pct !== "number" || !(op.pct > 0)) return fail("bad_pct");
+    return { ok: true, state: { ...state, events: [...state.events, { id: nid("e"), atSec: command.atSec, op: { type: "street_pct", street: op.street, pct: op.pct } }] } };
+  }
+  if (op.type !== "disable_cell" && op.type !== "enable_cell" && op.type !== "cell_base") return fail("bad_event");
   const board = boardOf(state, op.board);
   if (!board) return fail("unknown_board");
   if (!Number.isInteger(op.r) || !Number.isInteger(op.c) || op.r < 1 || op.c < 1) {
     return fail("out_of_bounds", "这一格在这块棋盘上不存在。");
   }
-  // 失去地块只能指向现在存在的格子；得到地块可以指向界外，触发时棋盘长过去
-  if (op.type === "disable_cell" && (op.r > board.rows || op.c > board.cols)) {
+  // 失去地块和地价变动只能指向现在存在的格子；得到地块可以指向界外，触发时棋盘长过去
+  if (op.type !== "enable_cell" && (op.r > board.rows || op.c > board.cols)) {
     return fail("out_of_bounds", "这一格在这块棋盘上不存在。");
   }
   if (op.type === "enable_cell" && (op.r > MAX_EDGE || op.c > MAX_EDGE)) {
     return fail("out_of_bounds", "得到地块最多把棋盘扩到 " + MAX_EDGE + "×" + MAX_EDGE + "。");
+  }
+  if (op.type === "cell_base") {
+    if (!Number.isInteger(op.base) || op.base < 1 || op.base > MAX_BASE) return fail("bad_base");
+    return { ok: true, state: { ...state, events: [...state.events, { id: nid("e"), atSec: command.atSec, op: { type: "cell_base", board: op.board, r: op.r, c: op.c, base: op.base } }] } };
   }
   const event = { id: nid("e"), atSec: command.atSec, op: { type: op.type, board: op.board, r: op.r, c: op.c } };
   return { ok: true, state: { ...state, events: [...state.events, event] } };
@@ -315,13 +326,41 @@ function addEvent(state: State, command: { atSec: number; op: BlueprintEventOp }
  * 对局时钟到点后触发一次蓝图事件。
  * 失去地块：禁用该格；上面有建筑时一并销毁且不退钱（花费不回溯）。
  * 得到地块：界内的禁用格启用；指向界外时棋盘扩大到能容纳它，扩出来的其余格子一律禁用。
- * 目标棋盘不存在、格子已在目标状态、或扩盘会超过单边上限，则落空，盘面不变。
+ * 街加成变动：改写这条街的 pct；街已被删除则落空。
+ * 地价变动：覆盖该格的基础地价；格子已不存在则落空。
  */
-export function applyBlueprintEvent(state: State, op: BlueprintEventOp): { state: State; destroyed: Instance | null; changed: boolean; grew?: boolean } {
+export function applyBlueprintEvent(state: State, op: BlueprintEventOp): {
+  state: State;
+  destroyed: Instance | null;
+  changed: boolean;
+  grew?: boolean;
+  street?: { name: string; from: number; to: number };
+  base?: { from: number; to: number };
+} {
+  if (op.type === "street_pct") {
+    const street = state.streets.find(s => s.id === op.street);
+    if (!street || !(op.pct > 0)) return { state, destroyed: null, changed: false };
+    if (street.pct === op.pct) return { state, destroyed: null, changed: false };
+    const streets = state.streets.map(s => s.id === op.street ? { ...s, pct: op.pct } : s);
+    return { state: { ...state, streets }, destroyed: null, changed: true, street: { name: street.name, from: street.pct, to: op.pct } };
+  }
   const board = boardOf(state, op.board);
   if (!board) return { state, destroyed: null, changed: false };
   if (!Number.isInteger(op.r) || !Number.isInteger(op.c) || op.r < 1 || op.c < 1) {
     return { state, destroyed: null, changed: false };
+  }
+  if (op.type === "cell_base") {
+    if (op.r > board.rows || op.c > board.cols) return { state, destroyed: null, changed: false };
+    if (!Number.isInteger(op.base) || op.base < 1 || op.base > MAX_BASE) return { state, destroyed: null, changed: false };
+    const from = baseOf(board, op.r, op.c);
+    if (from === op.base) return { state, destroyed: null, changed: false };
+    const boards = state.boards.map((b, i) => {
+      if (i + 1 !== op.board) return b;
+      const bases = b.bases.filter(x => !(x.r === op.r && x.c === op.c));
+      bases.push({ r: op.r, c: op.c, base: op.base });
+      return { ...b, bases };
+    });
+    return { state: { ...state, boards }, destroyed: null, changed: true, base: { from, to: op.base } };
   }
   if (op.type === "enable_cell") {
     if (op.r > MAX_EDGE || op.c > MAX_EDGE) return { state, destroyed: null, changed: false };
@@ -341,7 +380,7 @@ export function applyBlueprintEvent(state: State, op: BlueprintEventOp): { state
         if (outside && !(r === op.r && c === op.c)) holes.push({ r, c });
       }
     }
-    const boards = state.boards.map((b, i) => i + 1 === op.board ? { rows, cols, holes } : b);
+    const boards = state.boards.map((b, i) => i + 1 === op.board ? { ...b, rows, cols, holes } : b);
     return { state: { ...state, boards }, destroyed: null, changed: true, grew: true };
   }
   if (op.r > board.rows || op.c > board.cols) return { state, destroyed: null, changed: false };

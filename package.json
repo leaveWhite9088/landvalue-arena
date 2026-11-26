@@ -3,11 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx scripts/dev.ts",
-    "start": "tsx server/index.ts",
+    "dev": "tsx tools/dev.ts",
+    "start": "tsx src/server/index.ts",
     "build": "vite build",
-    "test": "tsx --test shared/rules.test.ts",
-    "mcp": "tsx server/stdio.ts"
+    "test": "tsx --test tests/rules.test.ts",
+    "mcp": "tsx src/server/stdio.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

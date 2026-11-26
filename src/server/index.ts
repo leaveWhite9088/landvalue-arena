@@ -16,7 +16,7 @@ import { loadRounds, loadSaves, loadState, saveMeta, saveRounds, saveSaves, save
 const PORT = 26101;
 /** 查看事件编排坐标的密码。可用环境变量 LANDVALUE_EVENTS_PASSWORD 覆盖。 */
 const EVENTS_PASSWORD = process.env.LANDVALUE_EVENTS_PASSWORD || "1234";
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dist = join(root, "dist");
 
 let state: State = await loadState();
@@ -373,22 +373,36 @@ async function fireDueEvents() {
       round.firedEvents.push(ev.id);
       const result = applyBlueprintEvent(round.state, ev.op);
       round.state = result.state;
-      const where = "棋盘 " + ev.op.board + " 第 " + ev.op.r + " 行第 " + ev.op.c + " 列";
-      const lose = ev.op.type === "disable_cell";
-      let detail = result.changed ? where + (lose ? " 已禁用" : " 已可用") : where + " 已不存在，变动落空";
-      if (result.grew) {
-        const grown = round.state.boards[ev.op.board - 1];
-        if (grown) detail = where + " 已可用，棋盘扩到 " + grown.rows + "×" + grown.cols + "，其余新格禁用";
-      }
-      if (result.destroyed) {
-        detail += "，" + (buildingOf(result.state, result.destroyed.typeId)?.name ?? "建筑") + " 一并销毁，不退钱";
+      let headline: string;
+      let detail: string;
+      if (ev.op.type === "street_pct") {
+        headline = "街加成变动";
+        detail = result.street
+          ? "「" + result.street.name + "」加成 " + result.street.from + "% → " + result.street.to + "%"
+          : "这条街已不存在，变动落空";
+      } else if (ev.op.type === "cell_base") {
+        headline = "地价变动";
+        const at = "棋盘 " + ev.op.board + " 第 " + ev.op.r + " 行第 " + ev.op.c + " 列";
+        detail = result.base ? at + " 基础地价 " + result.base.from + " → " + result.base.to : at + " 已不存在，变动落空";
+      } else {
+        const where = "棋盘 " + ev.op.board + " 第 " + ev.op.r + " 行第 " + ev.op.c + " 列";
+        const lose = ev.op.type === "disable_cell";
+        headline = lose ? "失去地块" : "得到地块";
+        detail = result.changed ? where + (lose ? " 已禁用" : " 已可用") : where + " 已不存在，变动落空";
+        if (result.grew) {
+          const grown = round.state.boards[ev.op.board - 1];
+          if (grown) detail = where + " 已可用，棋盘扩到 " + grown.rows + "×" + grown.cols + "，其余新格禁用";
+        }
+        if (result.destroyed) {
+          detail += "，" + (buildingOf(result.state, result.destroyed.typeId)?.name ?? "建筑") + " 一并销毁，不退钱";
+        }
       }
       await pushRoundEvent(round, {
         id: nid("e"),
         at: Date.now(),
         tool: "event",
         ok: true,
-        headline: lose ? "失去地块" : "得到地块",
+        headline,
         detail,
         statsLine: formatSnapshot(round.state, elapsedOf(round)),
         canScrub: true,

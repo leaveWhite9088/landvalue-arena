@@ -1,6 +1,6 @@
 import {
-  BASE_PRICE, DEFAULT_BOARDS, MAP_NOTES, MAX_BOARDS, MAX_EDGE, MAX_EVENT_SEC, MIN_EDGE, OBJECTIVE_META, OBJECTIVES, PALETTE,
-  type AppError, type Board, type BlueprintEvent, type Building, type Cell, type CellView, type Coord, type DisclosedEvent, type EventView, type FormationView,
+  BASE_PRICE, DEFAULT_BOARDS, MAP_NOTES, MAX_BASE, MAX_BOARDS, MAX_EDGE, MAX_EVENT_SEC, MIN_EDGE, OBJECTIVE_META, OBJECTIVES, PALETTE,
+  type AppError, type Board, type BlueprintEvent, type Building, type Cell, type CellBase, type CellView, type Coord, type DisclosedEvent, type EventView, type FormationView,
   type Instance, type InstanceView, type LedgerLine, type MapSummary, type Objective,
   type State, type Stats, type Street, type ViewModel,
   cellKey, eventKindOf, fmtNum, isShape, round1,
@@ -18,6 +18,11 @@ export function footprint(anchorR: number, anchorC: number, w: number, h: number
 export function boardOf(state: State, board: number): Board | undefined {
   if (!Number.isInteger(board) || board < 1 || board > state.boards.length) return undefined;
   return state.boards[board - 1];
+}
+
+/** 一格的基础地价：有覆盖用覆盖值，否则 100 */
+export function baseOf(board: Board, r: number, c: number): number {
+  return board.bases.find(b => b.r === r && b.c === c)?.base ?? BASE_PRICE;
 }
 
 export function isEnabled(state: State, board: number, r: number, c: number): boolean {
@@ -173,7 +178,7 @@ export function computePrices(state: State, formations = findFormations(state)):
       for (let c = 1; c <= board.cols; c++) {
         if (!isEnabled(state, n, r, c)) continue;
         const k = cellKey(n, r, c);
-        prices[k] = BASE_PRICE;
+        prices[k] = baseOf(board, r, c);
         ledger[k] = [];
       }
     }
@@ -260,13 +265,14 @@ export function eventViewsOf(events: BlueprintEvent[], opts?: EventViewOpts): Ev
   return events.map(e => {
     const fired = opts?.firedIds?.has(e.id) ?? false;
     const reveal = opts?.revealAll === true || fired;
+    const at = e.op.type === "street_pct" ? null : { board: e.op.board, r: e.op.r, c: e.op.c };
     return {
       id: e.id,
       atSec: e.atSec,
       kind: e.op.type,
-      board: reveal ? e.op.board : null,
-      r: reveal ? e.op.r : null,
-      c: reveal ? e.op.c : null,
+      board: reveal ? at?.board ?? null : null,
+      r: reveal ? at?.r ?? null : null,
+      c: reveal ? at?.c ?? null : null,
       fired,
     };
   });
@@ -514,7 +520,7 @@ export function validEdge(n: number): boolean {
 }
 
 export function emptyBoards(specs = DEFAULT_BOARDS): Board[] {
-  return specs.map(spec => ({ rows: spec.rows, cols: spec.cols, holes: [] }));
+  return specs.map(spec => ({ rows: spec.rows, cols: spec.cols, holes: [], bases: [] }));
 }
 
 export function defaultState(): State {
@@ -589,18 +595,32 @@ export function normalizeState(raw: unknown): State | null {
     if (!Array.isArray(s.events)) return null;
     for (const raw of s.events) {
       if (!raw || typeof raw !== "object") return null;
-      const e = raw as { id?: unknown; atSec?: unknown; op?: { type?: unknown; board?: unknown; r?: unknown; c?: unknown } };
+      const e = raw as { id?: unknown; atSec?: unknown; op?: { type?: unknown; board?: unknown; r?: unknown; c?: unknown; street?: unknown; pct?: unknown; base?: unknown } };
       if (typeof e.id !== "string") return null;
       if (!Number.isInteger(e.atSec) || (e.atSec as number) < 1 || (e.atSec as number) > MAX_EVENT_SEC) return null;
       const op = e.op;
-      if (!op || (op.type !== "disable_cell" && op.type !== "enable_cell")) return null;
+      if (!op) return null;
+      if (op.type === "street_pct") {
+        const street = op.street;
+        if (typeof street !== "string" || !streets.some(st => st.id === street)) return null;
+        if (typeof op.pct !== "number" || !(op.pct > 0)) return null;
+        events.push({ id: e.id, atSec: e.atSec as number, op: { type: "street_pct", street, pct: op.pct } });
+        continue;
+      }
+      if (op.type !== "disable_cell" && op.type !== "enable_cell" && op.type !== "cell_base") return null;
       if (!Number.isInteger(op.board) || !Number.isInteger(op.r) || !Number.isInteger(op.c)) return null;
       const target = boards[(op.board as number) - 1];
       if (!target) return null;
-      // 失去地块必须在界内；得到地块可以指向界外（触发时棋盘长过去），但不能超过单边上限
+      // 失去地块和地价变动必须在界内；得到地块可以指向界外（触发时棋盘长过去），但不能超过单边上限
       const inBounds = (op.r as number) <= target.rows && (op.c as number) <= target.cols;
-      if (!inBounds && op.type === "disable_cell") return null;
+      if (!inBounds && op.type !== "enable_cell") return null;
       if (op.type === "enable_cell" && ((op.r as number) > MAX_EDGE || (op.c as number) > MAX_EDGE)) return null;
+      if (op.type === "cell_base") {
+        const base = op.base;
+        if (!Number.isInteger(base) || (base as number) < 1 || (base as number) > MAX_BASE) return null;
+        events.push({ id: e.id, atSec: e.atSec as number, op: { type: "cell_base", board: op.board as number, r: op.r as number, c: op.c as number, base: base as number } });
+        continue;
+      }
       events.push({
         id: e.id,
         atSec: e.atSec as number,
@@ -672,6 +692,23 @@ export function normalizeState(raw: unknown): State | null {
   return state;
 }
 
+function readBases(raw: unknown, rows: number, cols: number): CellBase[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CellBase[] = [];
+  const seen = new Set<string>();
+  for (const b of raw) {
+    if (!b || typeof b !== "object") continue;
+    const { r, c, base } = b as CellBase;
+    if (!Number.isInteger(r) || !Number.isInteger(c) || r < 1 || c < 1 || r > rows || c > cols) continue;
+    if (!Number.isInteger(base) || base < 1 || base > MAX_BASE) continue;
+    const k = r + "," + c;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ r, c, base });
+  }
+  return out;
+}
+
 function readBoards(s: { rows?: number; cols?: number; holes?: unknown; boards?: unknown }): Board[] | null {
   if (Array.isArray(s.boards)) {
     if (s.boards.length < 1 || s.boards.length > MAX_BOARDS) return null;
@@ -683,6 +720,7 @@ function readBoards(s: { rows?: number; cols?: number; holes?: unknown; boards?:
         rows: raw.rows,
         cols: raw.cols,
         holes: holes.filter((h: Cell) => h.r >= 1 && h.c >= 1 && h.r <= raw.rows && h.c <= raw.cols),
+        bases: readBases((raw as Board).bases, raw.rows, raw.cols),
       });
     }
     return boards;
@@ -693,6 +731,7 @@ function readBoards(s: { rows?: number; cols?: number; holes?: unknown; boards?:
     rows: s.rows as number,
     cols: s.cols as number,
     holes: holes.filter(h => h.r >= 1 && h.c >= 1 && h.r <= (s.rows as number) && h.c <= (s.cols as number)),
+    bases: readBases((s as { bases?: unknown }).bases, s.rows as number, s.cols as number),
   }];
 }
 
@@ -736,7 +775,7 @@ export function previewPlacement(view: ViewModel, typeId: string, board: number,
   return { ok: true, cells };
 }
 
-export const EVENTS_NOTE = "这一局编排了地块变动，按对局时钟计时（stats.elapsedSec 是当前秒数，从第一次调用工具起走字，人工暂停不计）。到点自动触发。只公开触发秒数 atSec 和种类 kind（lose_cell 失去一格 / gain_cell 得到一格），fired 表示是否已触发。位置永远不公布：过了触发秒数，自己重新看地图，从禁用格、棋盘尺寸和场上建筑的变化里找出落点。布局时为未知位置的变动留余地，不要把价值全部押在少数几格上。";
+export const EVENTS_NOTE = "这一局编排了变动，按对局时钟计时（stats.elapsedSec 是当前秒数，从第一次调用工具起走字，人工暂停不计）。到点自动触发。只公开触发秒数 atSec 和种类 kind：lose_cell 失去一格（有建筑则一并销毁不退钱）、gain_cell 得到一格（禁用格启用，或棋盘扩大）、street_pct 某条专业街的加成变动、cell_base 某一格的基础地价变动。fired 表示是否已触发。位置和对象永远不公布：过了触发秒数，自己重新看地图、查词典，从禁用格、棋盘尺寸、场上建筑、各街加成和地价的变化里找出落点。布局时为未知变动留余地，不要把价值全部押在少数几格或一条街上。";
 
 export function discloseEvents(events: BlueprintEvent[], firedIds?: ReadonlySet<string>): DisclosedEvent[] {
   return events.map(e => ({

@@ -40,6 +40,8 @@ export type Board = {
   rows: number;
   cols: number;
   holes: Cell[];
+  /** 单格基础地价覆盖，缺省 BASE_PRICE；由「地价变动」事件写入 */
+  bases: CellBase[];
 };
 
 export type Building = {
@@ -78,10 +80,17 @@ export type SpendEntry = {
   at: number;
 };
 
-/** 蓝图事件的两年首批操作：禁用一格 / 启用一格 */
+/** 蓝图事件的操作：失去一格 / 得到一格 / 街加成变动 / 单格基础地价变动 */
 export type BlueprintEventOp =
   | { type: "disable_cell"; board: number; r: number; c: number }
-  | { type: "enable_cell"; board: number; r: number; c: number };
+  | { type: "enable_cell"; board: number; r: number; c: number }
+  | { type: "street_pct"; street: string; pct: number }
+  | { type: "cell_base"; board: number; r: number; c: number; base: number };
+
+/** 单格基础地价覆盖；缺省为 BASE_PRICE */
+export type CellBase = { r: number; c: number; base: number };
+
+export const MAX_BASE = 100000;
 
 export type BlueprintEvent = {
   id: string;
@@ -94,7 +103,7 @@ export type BlueprintEvent = {
 export type EventView = {
   id: string;
   atSec: number;
-  kind: "disable_cell" | "enable_cell";
+  kind: BlueprintEventOp["type"];
   board: number | null;
   r: number | null;
   c: number | null;
@@ -104,17 +113,34 @@ export type EventView = {
 /** 输密码解锁后单独返回的完整编排 */
 export type ScheduleEntry = BlueprintEvent & { fired: boolean };
 
-/** 对模型披露的事件：只有时间、种类、是否已触发，位置永远不公布，落点自己从地图上找 */
+export type EventKind = "lose_cell" | "gain_cell" | "street_pct" | "cell_base";
+
+/** 对模型披露的事件：只有时间、种类、是否已触发，位置和对象永远不公布，自己从地图和词典的变化里找 */
 export type DisclosedEvent = {
   atSec: number;
-  kind: "lose_cell" | "gain_cell";
+  kind: EventKind;
   fired: boolean;
 };
 
 export const MAX_EVENT_SEC = 86400;
 
-export function eventKindOf(op: BlueprintEventOp): "lose_cell" | "gain_cell" {
-  return op.type === "disable_cell" ? "lose_cell" : "gain_cell";
+export function eventKindOf(op: BlueprintEventOp): EventKind {
+  return op.type === "disable_cell" ? "lose_cell" : op.type === "enable_cell" ? "gain_cell" : op.type;
+}
+
+/** 界面标签 */
+export const EVENT_OP_LABEL: Record<BlueprintEventOp["type"], string> = {
+  disable_cell: "失去地块",
+  enable_cell: "得到地块",
+  street_pct: "街加成变动",
+  cell_base: "地价变动",
+};
+
+/** 事件对象的展示文案（解锁后给人看） */
+export function describeEventOp(op: BlueprintEventOp, streetName: (id: string) => string = id => id): string {
+  if (op.type === "street_pct") return streetName(op.street) + " 加成 → " + op.pct + "%";
+  if (op.type === "cell_base") return "棋盘 " + op.board + "  第 " + op.r + " 行第 " + op.c + " 列 → 基础地价 " + op.base;
+  return "棋盘 " + op.board + "  第 " + op.r + " 行第 " + op.c + " 列";
 }
 
 export type State = {
@@ -258,6 +284,7 @@ export const MODELS = [
   { id: "kimi", name: "Kimi", avatar: "/models/kimi.png" },
   { id: "claude", name: "Claude", avatar: "/models/claude.png" },
   { id: "chatgpt", name: "ChatGPT", avatar: "/models/chatgpt.png" },
+  { id: "glm", name: "GLM", avatar: "/models/glm.jpg" },
 ] as const;
 
 export type ModelId = (typeof MODELS)[number]["id"];
@@ -395,7 +422,7 @@ export const MAP_NOTES = [
 export const TOOLS: { name: ToolName; description: string }[] = [
   {
     name: "get_objectives",
-    description: "读取当前优化目标，按重要性从高到低排列。必须带 roundId，这一局的编号。第 1 项最重要。比较方案时按这个顺序做字典序比较：先比第 1 项，持平再比下一项。better 为 higher 表示越大越好，lower 表示越小越好。不要假设总地价一定排第一，顺序可以由人改，以本次返回为准。模型不能改这个顺序。最终成绩是综合得分 score = 总地价 + 最高地价×2 − 重复次数×100 − 累计花费 − 从第一次调用工具到现在经过的秒数（暂停不计），每秒扣 1 分，越高越好，当前值在 get_map 的 stats.score 里，stats.elapsedSec 是对局时钟当前秒数。如果这一局编排了地块变动，会同时返回 events：每个变动只有触发秒数 atSec（对局时钟）和种类 kind（lose_cell 失去一格 / gain_cell 得到一格），fired 表示是否已触发。位置永远不公布：过了触发秒数，自己重新看地图，从禁用格、棋盘尺寸和场上建筑的变化里找出落点。",
+    description: "读取当前优化目标，按重要性从高到低排列。必须带 roundId，这一局的编号。第 1 项最重要。比较方案时按这个顺序做字典序比较：先比第 1 项，持平再比下一项。better 为 higher 表示越大越好，lower 表示越小越好。不要假设总地价一定排第一，顺序可以由人改，以本次返回为准。模型不能改这个顺序。最终成绩是综合得分 score = 总地价 + 最高地价×2 − 重复次数×100 − 累计花费 − 从第一次调用工具到现在经过的秒数（暂停不计），每秒扣 1 分，越高越好，当前值在 get_map 的 stats.score 里，stats.elapsedSec 是对局时钟当前秒数。如果这一局编排了变动，会同时返回 events：每个变动只有触发秒数 atSec（对局时钟）和种类 kind（lose_cell 失去一格 / gain_cell 得到一格 / street_pct 某条专业街加成变动 / cell_base 某一格基础地价变动），fired 表示是否已触发。位置和对象永远不公布：过了触发秒数，自己重新看地图、查词典，从禁用格、棋盘尺寸、场上建筑、各街加成和地价的变化里找出落点。",
   },
   {
     name: "get_street_dictionary",

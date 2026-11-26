@@ -1,6 +1,6 @@
 import { clear, el } from "./dom.ts";
 import type { Coord, KanbanEvent, RoundMeta, ScheduleEntry, ViewModel } from "../shared/types.ts";
-import { fmtNum, modelOf, MODELS, shapeLabel, tallyCalls } from "../shared/types.ts";
+import { describeEventOp, EVENT_OP_LABEL, fmtNum, modelOf, MODELS, shapeLabel, tallyCalls } from "../shared/types.ts";
 
 export type UiState = {
   view: ViewModel;
@@ -669,8 +669,9 @@ export class UI {
     }
     for (const ev of list) {
       const item = el("div", "events-pop-item" + (ev.fired ? " fired" : ""));
-      item.append(el("b", undefined, clockText(ev.atSec) + "  " + (ev.op.type === "disable_cell" ? "失去地块" : "得到地块")));
-      item.append(el("span", undefined, "棋盘 " + ev.op.board + "  第 " + ev.op.r + " 行第 " + ev.op.c + " 列" + (ev.fired ? " · 已触发" : "")));
+      item.append(el("b", undefined, clockText(ev.atSec) + "  " + EVENT_OP_LABEL[ev.op.type]));
+      const streets = this.lastTop?.view.streets ?? [];
+      item.append(el("span", undefined, describeEventOp(ev.op, id => streets.find(s => s.id === id)?.name ?? id) + (ev.fired ? " · 已触发" : "")));
       this.eventsPop.append(item);
     }
   }
