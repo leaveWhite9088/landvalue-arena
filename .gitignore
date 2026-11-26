@@ -5,3 +5,18 @@ data/
 *.tsbuildinfo
 .playwright-mcp/
 .tmp-revert.py
+
+# 运行产物（过程数据不入库）
+runs/*
+!runs/README.md
+draft/
+
+# Python 与日志
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+
+# 本地历史数据目录（体积大，不入库）
+数据-playlandvalue/

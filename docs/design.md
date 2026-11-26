@@ -215,14 +215,19 @@ MCP 只能放置和拆除，外加三条只读工具。适配若收到别的命�
 
 `occupied` 的附带信息包括被占的格子和挡住它的座。文案来自 `shared/errors.ts`。
 
-## 6.5 蓝图事件（定时地块变动）
+## 6.5 蓝图事件（定时变动）
 
-出题人在配置弹窗「事件」页编排：到对局时钟第几秒，禁用或启用某一格。对局时钟就是计分时钟——从模型第一次调用工具起走字，人工暂停不计，交卷后停。
+出题人在配置弹窗「事件」页编排：到对局时钟第几秒触发一次变动。对局时钟就是计分时钟——从模型第一次调用工具起走字，人工暂停不计，交卷后停。四种操作：
+
+- `disable_cell` 失去地块：禁用该格，上面有建筑时一并销毁且不退钱（花费不回溯）。
+- `enable_cell` 得到地块：界内禁用格启用；指向界外时棋盘扩到能容纳它（单边最长 6），扩出来的其余格子一律禁用。
+- `street_pct` 街加成变动：改写某条街的 pct，已生效的成街按新加成重新计价。
+- `cell_base` 地价变动：覆盖某格的基础地价（存于 `board.bases`，缺省 100），照常参与光环叠乘。
 
 - 权威进程每秒扫一次进行中的对局，`atSec <= elapsed` 且未触发过的事件按时间序触发。触发记录 `round.firedEvents`，重启不重复触发。
-- 触发走纯函数 `applyBlueprintEvent`：禁用一个有建筑的格子时，建筑一并销毁且不退钱（花费不回溯）；启用界内禁用格则还原；指向棋盘界外的「得到地块」会把棋盘扩到能容纳它（单边最长 6），扩出来的其余格子一律禁用。目标格已不存在（配置中途改过）则落空，盘面不变。触发后写一条 `tool: "event"` 的步骤（带快照，可回放）并广播视图。
-- 披露口径：`get_objectives` 只给 `atSec`、`kind`（`lose_cell` / `gain_cell`）和 `fired`，**位置永不公布**——落点要模型自己在地图上找（禁用格、棋盘尺寸、建筑的变化都能推出来）。`stats.elapsedSec` 让模型读得到对局时钟。事件是出题配置，MCP 不能改。
-- 防偷看：广播和 `watch` 下发的视图里，未触发事件的坐标一律打码（`null`），包括出题盘视图和步骤快照。完整编排只能经 WS action `events` 用密码换到，且只回给请求的客户端。密码是权威进程里的常量，可用环境变量 `LANDVALUE_EVENTS_PASSWORD` 覆盖，默认 `1234`。界面上对局右上角的「事件 n」按钮和配置弹窗的事件页共用这条解锁通道。
+- 触发走纯函数 `applyBlueprintEvent`；目标已不存在（格子被删、街被删）则落空，盘面不变。触发后写一条 `tool: "event"` 的步骤（带快照，可回放）并广播视图。
+- 披露口径：`get_objectives` 只给 `atSec`、`kind` 和 `fired`，**位置和对象永不公布**——落点要模型自己在地图和词典里找。`stats.elapsedSec` 让模型读得到对局时钟。事件是出题配置，MCP 不能改。
+- 防偷看：广播和 `watch` 下发的视图里，未触发事件的对象一律打码（`null`），包括出题盘视图和步骤快照。完整编排只能经 WS action `events` 用密码换到，且只回给请求的客户端。密码是权威进程里的常量，可用环境变量 `LANDVALUE_EVENTS_PASSWORD` 覆盖，默认 `1234`。界面上对局右上角的「事件 n」按钮和配置弹窗的事件页共用这条解锁通道。
 - 蓝图存档、导入导出都带 `events`。重置为示例会清空编排。
 
 ## 7. 同步
@@ -312,22 +317,24 @@ MCP 只能放置和拆除，外加三条只读工具。适配若收到别的命�
 ## 11. 目录与启动
 
 ```
-shared/types.ts
-shared/rules.ts
-shared/apply.ts
-shared/errors.ts
-server/index.ts      监听、队列、WebSocket、/internal/tool
-server/store.ts      data/*.json
-server/tools.ts      五条工具
-server/stdio.ts      无状态适配
-web/main.ts
-web/net.ts
-web/scene.ts
-web/ui.ts
-web/style.css
+src/shared/types.ts
+src/shared/rules.ts
+src/shared/apply.ts
+src/shared/errors.ts
+src/server/index.ts      监听、队列、WebSocket、/internal/tool
+src/server/store.ts      data/*.json
+src/server/stdio.ts      MCP stdio 适配
+src/web/main.ts
+src/web/net.ts
+src/web/scene.ts
+src/web/ui.ts
+src/web/style.css
+tools/dev.ts             开发态并发启动前后端
+tools/mcp-landvalue.mjs  零依赖 MCP stdio 适配器
+tests/rules.test.ts      规则单元测试
 ```
 
-一个 `package.json`。开发时用 `tsx` 跑服务端。Vite 通过别名引用 `shared/`。
+一个 `package.json`。开发时用 `tsx` 跑服务端。Vite 通过相对路径引用 `src/shared/`。
 
 Claude Code 的配置指向适配，工作目录是项目根：
 
@@ -336,7 +343,7 @@ Claude Code 的配置指向适配，工作目录是项目根：
   "mcpServers": {
     "landvalue": {
       "command": "node",
-      "args": ["--import", "tsx", "server/stdio.ts"]
+      "args": ["--import", "tsx", "src/server/stdio.ts"]
     }
   }
 }

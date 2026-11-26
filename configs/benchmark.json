@@ -1,0 +1,32 @@
+{
+  "version": "xiaonuo-v1.0",
+  "name": "landvalue-arena-xiaonuo",
+  "server": {
+    "web_port": 26100,
+    "api_port": 26101,
+    "host": "127.0.0.1"
+  },
+  "board": {
+    "max_boards": 4,
+    "base_price": 100,
+    "default_sizes": [
+      [3, 3],
+      [4, 4],
+      [3, 4],
+      [5, 5]
+    ]
+  },
+  "scoring": {
+    "formula": "total + max * 2 - repeat * 100 - spent - elapsed_sec",
+    "max_price_weight": 2,
+    "repeat_penalty": 100,
+    "spend_weight": 1,
+    "time_penalty_per_sec": 1,
+    "default_priorities": [
+      "total",
+      "max",
+      "repeat",
+      "spend"
+    ]
+  }
+}
